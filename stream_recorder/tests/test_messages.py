@@ -185,8 +185,17 @@ def test_tidied_message_puts_claudes_version_first():
     assert "Word for word" not in text
 
 
+def test_corrected_message_says_so():
+    job = Job(church="Oak", recorded_at="2026-12-20T10:42", output_path="C:/r/oak.mp3")
+    heard = Section(490, 522, "Oh, it's potluck today.", True)
+    subject, text = messages.compose(job, heard, tidied="Today is potluck.", corrected=True)
+    assert subject.startswith("Corrected: Oak")
+    assert "corrected by hand" in text and "Tidied up by Claude" not in text
+
+
 def test_word_for_word_setting_survives_a_save():
-    settings = Settings(tidy_notes="CE is the evening service.", word_for_word=False)
+    settings = Settings(tidy_notes="CE is the evening service.", word_for_word=False,
+                        tidy_prompt="Be brief.")
     messages.save_settings(settings)
     assert messages.load_settings() == settings
     assert Settings().word_for_word

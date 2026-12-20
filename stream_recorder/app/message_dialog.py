@@ -1,12 +1,16 @@
 """Set up the email account and Telegram bot that messages are sent from."""
 
+import math
+
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QTextDocument
 from PyQt6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
     QSpinBox, QVBoxLayout,
 )
 
+from app.claude_dialog import ClaudeDialog
 from app.help_text import CLAUDE_STEPS, EMAIL_STEPS, TELEGRAM_STEPS
 from app.task import Task
 from core import cleanup, messages
@@ -104,6 +108,9 @@ class MessageDialog(QDialog):
         form.addRow("Notes for Claude:", self.notes_edit)
         self.word_check = QCheckBox("Also send the word-for-word text")
         form.addRow("", self.word_check)
+        self.claude_more = QPushButton("Instructions and corrections...")
+        self.claude_more.clicked.connect(lambda: ClaudeDialog(self.settings, self).exec())
+        form.addRow("", self.claude_more)
         self.claude_test = QPushButton("Try it")
         self.claude_test.clicked.connect(self._on_test_claude)
         form.addRow("", self.claude_test)
@@ -202,8 +209,10 @@ class MessageDialog(QDialog):
             self.status_label.setText("Paste the API key first.")
             return
         notes = self.notes_edit.toPlainText()
+        prompt = self.settings.tidy_prompt
+        corrections = cleanup.recent_corrections()
         self._run(
-            lambda: cleanup.tidy(_TEST_HEARD, notes, key),
+            lambda: cleanup.tidy(_TEST_HEARD, notes, key, prompt, corrections),
             "Asking Claude...",
             lambda text: self.status_label.setText(
                 f"It works. From a made-up example, Claude wrote:\n\n{text}"
@@ -265,6 +274,7 @@ class MessageDialog(QDialog):
         self.find_button.setEnabled(idle)
         self.telegram_test.setEnabled(idle and self.chat_list.currentItem() is not None)
         self.claude_test.setEnabled(idle)
+        self.claude_more.setEnabled(idle)
         # The window must outlive the call it's waiting for.
         self.buttons.setEnabled(idle)
 
@@ -287,8 +297,30 @@ class MessageDialog(QDialog):
             super().reject()
 
 
+class _Steps(QLabel):
+    """Wrapped text that the window grows to fit.
+
+    Qt doesn't pass a wrapped label's height up through a row of widgets, so
+    the end of the text was cut off.
+    """
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # Measured apart from the label: Qt's own estimate comes up short for
+        # HTML, and counts the minimum height set here.
+        text = QTextDocument()
+        text.setDefaultFont(self.font())
+        text.setHtml(self.text())
+        text.setTextWidth(self.width())
+        height = math.ceil(text.size().height())
+        if height != self.minimumHeight():
+            self.setMinimumHeight(height)
+
+
 def _steps(html: str) -> QLabel:
-    label = QLabel(html)
+    label = _Steps(html)
+    # Qt only guesses HTML when the text starts with a tag.
+    label.setTextFormat(Qt.TextFormat.RichText)
     label.setWordWrap(True)
     label.setOpenExternalLinks(True)
     label.setAlignment(Qt.AlignmentFlag.AlignTop)

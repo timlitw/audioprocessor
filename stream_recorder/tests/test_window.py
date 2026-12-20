@@ -224,7 +224,7 @@ def test_claude_tidies_the_text_when_there_is_a_key(qapp, tmp_path, studio, outb
                                                    monkeypatch, own_secrets):
     own_secrets[mw.messages.CLAUDE_KEY] = "key"
     asked = []
-    monkeypatch.setattr(mw.cleanup, "tidy", lambda heard, notes, key: (
+    monkeypatch.setattr(mw.cleanup, "tidy", lambda heard, notes, key, *rest: (
         asked.append((heard, key)) or "Potluck today."
     ))
     studio(GOOD)
@@ -236,13 +236,43 @@ def test_claude_tidies_the_text_when_there_is_a_key(qapp, tmp_path, studio, outb
     assert text.index("Potluck today.") < text.index("Word for word")
     assert "now the announcements today" in text and "Tidied up by Claude" in text
     assert not job.message_due
+    assert (job.heard, job.tidied) == ("now the announcements today", "Potluck today.")
+
+
+def test_correcting_saves_it_and_can_send_it(qapp, tmp_path, studio, outbox,
+                                            monkeypatch, own_secrets):
+    own_secrets[mw.messages.CLAUDE_KEY] = "key"
+    monkeypatch.setattr(mw.cleanup, "tidy", lambda *args: "Potluck tday.")
+    studio(GOOD)
+    window, job = finished(qapp, tmp_path, **BOTH)
+    settle(qapp, window)
+    outbox.clear()
+
+    class Fixed:
+        def __init__(self, heard, tidied, can_send, parent):
+            assert (heard, tidied, can_send) == ("now the announcements today",
+                                                 "Potluck tday.", True)
+            self.corrected = "Potluck today."
+
+        def exec(self):
+            mw.cleanup.add_correction(job.heard, job.tidied, self.corrected)
+            return mw.SAVE_AND_SEND
+    monkeypatch.setattr(mw, "CorrectionDialog", Fixed)
+    window.table.selectRow(0)
+    window._on_correct()
+    settle(qapp, window)
+    assert len(outbox) == 3
+    text = outbox[0][1]
+    assert "Potluck today." in text and "corrected by hand" in text
+    assert job.tidied == "Potluck today."
+    assert mw.cleanup.recent_corrections()[-1]["corrected"] == "Potluck today."
 
 
 def test_text_is_sent_as_heard_when_claude_fails(qapp, tmp_path, studio, outbox,
                                                  monkeypatch, own_secrets):
     own_secrets[mw.messages.CLAUDE_KEY] = "key"
 
-    def tidy(heard, notes, key):
+    def tidy(heard, notes, key, *rest):
         raise mw.cleanup.CleanupError("Could not reach Claude.")
     monkeypatch.setattr(mw.cleanup, "tidy", tidy)
     studio(GOOD)
@@ -369,3 +399,54 @@ def test_rows_are_only_as_tall_as_their_text(qapp):
     QTest.qWait(50)
     assert window.table.rowHeight(1) < wrapped
     window.hide()
+
+
+def test_setup_steps_show_as_formatted_text(qapp):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QLabel
+    from app.message_dialog import MessageDialog
+    dialog = MessageDialog()
+    steps = [label for label in dialog.findChildren(QLabel) if "<ol>" in label.text()]
+    assert len(steps) == 3
+    assert all(label.textFormat() == Qt.TextFormat.RichText for label in steps)
+
+
+def test_correction_window_saves_only_a_real_change(qapp):
+    from app.correction_dialog import SAVE, CorrectionDialog
+    dialog = CorrectionDialog("oh potluck", "Potluck.", can_send=False)
+    assert dialog.send_button is None and not dialog.save_button.isEnabled()
+    dialog.edit.setPlainText("Potluck today. ")
+    assert dialog.save_button.isEnabled()
+    dialog.save_button.click()
+    assert dialog.result() == SAVE
+    saved = mw.cleanup.load_corrections()
+    assert [(c["heard"], c["claude"], c["corrected"]) for c in saved] == [
+        ("oh potluck", "Potluck.", "Potluck today.")
+    ]
+
+
+def test_instructions_can_be_changed_and_reset(qapp):
+    from app.claude_dialog import ClaudeDialog
+    from core.messages import Settings
+    for n in range(7):
+        mw.cleanup.add_correction(f"heard {n}", "c", f"fixed {n}")
+    settings = Settings()
+    dialog = ClaudeDialog(settings)
+    assert dialog.prompt_edit.toPlainText() == mw.cleanup.DEFAULT_INSTRUCTIONS
+    assert "no longer shown" in dialog.fix_list.item(1).text()
+    assert "no longer shown" not in dialog.fix_list.item(2).text()
+
+    dialog.fix_list.setCurrentRow(6)
+    dialog._on_delete()
+    dialog.prompt_edit.setPlainText("Only say what was announced.")
+    dialog._on_ok()
+    assert settings.tidy_prompt == "Only say what was announced."
+    assert [c["corrected"] for c in mw.cleanup.recent_corrections()] == [
+        f"fixed {n}" for n in range(1, 6)
+    ]
+
+    dialog = ClaudeDialog(settings)
+    assert dialog.prompt_edit.toPlainText() == "Only say what was announced."
+    dialog.prompt_edit.setPlainText(mw.cleanup.DEFAULT_INSTRUCTIONS)
+    dialog._on_ok()
+    assert settings.tidy_prompt == ""

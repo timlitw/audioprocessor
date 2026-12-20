@@ -488,7 +488,14 @@ the Claude chat app; one announcement a week costs well under $1 a year) and
 click **Try it**. Claude doesn't remember anything from week to week, so put
 anything it should know in **Notes for Claude**, such as a word the computer
 always gets wrong. If Claude can't be reached, the word-for-word text is sent
-with a line saying why. With this on, the text also goes to Anthropic, the company
+with a line saying why.
+
+When Claude gets one wrong, select the row and click **Correct...**. Fix its
+version and click **Save correction**, or **Save and send** to also send the
+fixed version to the same people. Claude is shown your last 5 corrections each
+time as examples of how you want it written. **Instructions and corrections...**
+in Message Settings shows exactly what Claude is told, lets you change it (with
+**Reset to default**), and lists the corrections so you can delete a bad one. With this on, the text also goes to Anthropic, the company
 that makes Claude.
 
 ### Long meetings

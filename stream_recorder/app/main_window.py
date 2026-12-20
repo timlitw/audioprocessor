@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from app.correction_dialog import SAVE_AND_SEND, CorrectionDialog
 from app.help_text import HelpDialog
 from app.job_dialog import JobDialog, default_folder, format_duration, pretty
 from app.message_dialog import MessageDialog
@@ -23,7 +24,7 @@ from core.job import (
 from core.power import KeepAwake
 from core.recorder import Recorder, RecordingJob, clock
 from core.transcript import (
-    error_path, find_section, find_words, studio_command, transcript_path,
+    Section, error_path, find_section, find_words, studio_command, transcript_path,
 )
 
 COLUMNS = ["Church", "Stream", "Starts", "Max", "Status"]
@@ -137,8 +138,15 @@ class MainWindow(QMainWindow):
         )
         self.send_button.clicked.connect(self._on_send)
 
-        for button in (self.transcript_button, self.send_button, self.start_button,
-                       self.stop_button):
+        self.correct_button = QPushButton("Correct...")
+        self.correct_button.setToolTip(
+            "Fix Claude's version of the last recording. Claude sees your\n"
+            "corrections next time, and you can send the fixed version."
+        )
+        self.correct_button.clicked.connect(self._on_correct)
+
+        for button in (self.transcript_button, self.correct_button, self.send_button,
+                       self.start_button, self.stop_button):
             button.setMinimumHeight(32)
             button_row.addWidget(button)
         root.addLayout(button_row)
@@ -308,6 +316,10 @@ class MainWindow(QMainWindow):
         self.transcript_button.setEnabled(
             job is not None and not running and os.path.exists(job.output_path)
         )
+        self.correct_button.setEnabled(
+            job is not None and not running and bool(job.tidied)
+            and job.id not in self.tidying
+        )
         self.send_button.setEnabled(
             job is not None and not running and not self._is_sending(job)
             and job.id not in self.tidying
@@ -447,6 +459,7 @@ class MainWindow(QMainWindow):
         )
         job.message_due = bool(job.email_to or job.telegram_to)
         job.sent = ""
+        job.heard = job.tidied = ""
         job.output_path = self._output_path(job)
         self.live[job.id] = "Connecting..."
 
@@ -693,23 +706,28 @@ class MainWindow(QMainWindow):
             job.message_due = False
             self._deliver(job, entries)
 
+    def _find(self, job: Job, problem: str = "") -> tuple[Section | None, str]:
+        """The part to send, or why there isn't one."""
+        if problem:
+            return None, problem
+        try:
+            section = find_section(transcript_path(job.output_path), job.listen_for, job.end_at)
+        except (OSError, ValueError) as exc:
+            return None, f"The transcript could not be read. {exc}"
+        return section, f'"{job.listen_for}" was not heard in this recording.'
+
     def _prepare(self, job: Job, problem: str, then) -> None:
         """Find what to send, have Claude tidy it if set up, then call `then(entries)`."""
-        section = None
-        if not problem:
-            try:
-                section = find_section(
-                    transcript_path(job.output_path), job.listen_for, job.end_at
-                )
-                problem = f'"{job.listen_for}" was not heard in this recording.'
-            except (OSError, ValueError) as exc:
-                problem = f"The transcript could not be read. {exc}"
+        section, problem = self._find(job, problem)
         settings = messages.load_settings()
 
         def finish(tidied: str = "", tidy_problem: str = "") -> None:
             self.tidying.pop(job.id, None)
             if self._job(job.id) is None:
                 return
+            job.heard = section.text if section else ""
+            job.tidied = tidied
+            self._save()
             subject, text = messages.compose(
                 job, section, problem, tidied, tidy_problem, settings.word_for_word
             )
@@ -725,7 +743,10 @@ class MainWindow(QMainWindow):
             return
 
         self._log(f"{job.display_name()}: asking Claude to tidy up the text")
-        task = Task(lambda: cleanup.tidy(section.text, settings.tidy_notes, key), self)
+        corrections = cleanup.recent_corrections()
+        task = Task(lambda: cleanup.tidy(
+            section.text, settings.tidy_notes, key, settings.tidy_prompt, corrections
+        ), self)
         task.succeeded.connect(lambda tidied: finish(tidied))
         task.failed.connect(lambda error: (
             self._log(f"{job.display_name()}: not tidied up - {error}"),
@@ -735,6 +756,32 @@ class MainWindow(QMainWindow):
         self.tidying[job.id] = task
         self._refresh_buttons()
         task.start()
+
+    def _on_correct(self) -> None:
+        job = self._selected()
+        if job is None or not job.tidied:
+            return
+        dialog = CorrectionDialog(
+            job.heard, job.tidied, bool(job.email_to or job.telegram_to), self
+        )
+        result = dialog.exec()
+        if not result:
+            return
+        job.tidied = dialog.corrected
+        self._save()
+        self._log(f"{job.display_name()}: correction saved for Claude")
+        if result == SAVE_AND_SEND:
+            section, problem = self._find(job)
+            if section is None:
+                QMessageBox.warning(self, "Stream Recorder", problem)
+                return
+            settings = messages.load_settings()
+            subject, text = messages.compose(
+                job, section, tidied=dialog.corrected,
+                word_for_word=settings.word_for_word, corrected=True,
+            )
+            self._deliver(job, messages.outgoing(job, subject, text, settings))
+        self._refresh_buttons()
 
     def _on_send(self) -> None:
         job = self._selected()

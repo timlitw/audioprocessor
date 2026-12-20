@@ -49,6 +49,8 @@ class Job:
     message_due: bool = False       # the last recording still has to be sent
     outbox: list[dict] = field(default_factory=list)    # messages not sent yet
     sent: str = ""                  # when the last recording was sent
+    heard: str = ""                 # the last part found, word for word
+    tidied: str = ""                # Claude's version of it, if it made one
 
     # ----------------------------------------------------------------- times
 

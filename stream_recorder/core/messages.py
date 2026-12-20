@@ -47,6 +47,7 @@ class Settings:
     chats: dict[str, str] = field(default_factory=dict)     # chat id -> name
     tidy_notes: str = ""            # told to Claude each time, e.g. words it gets wrong
     word_for_word: bool = True      # also send what the computer heard
+    tidy_prompt: str = ""           # Claude's instructions; blank means the default
 
 
 def settings_path() -> str:
@@ -93,6 +94,7 @@ def save_secret(name: str, value: str) -> None:
 def compose(
     job: Job, section: Section | None, problem: str = "",
     tidied: str = "", tidy_problem: str = "", word_for_word: bool = True,
+    corrected: bool = False,
 ) -> tuple[str, str]:
     """The (subject, text) for a job's last recording.
 
@@ -115,11 +117,15 @@ def compose(
         notes.append("No ending was heard, so this may run too long or stop too soon.")
     if tidy_problem:
         notes.append(f"Not tidied up: {tidy_problem}")
-    notes.append(
-        "Tidied up by Claude, an AI, from what a computer wrote down, so names and "
-        "numbers may be wrong." if tidied else
-        "Written down automatically by a computer, so names and numbers may be wrong."
-    )
+    if corrected:
+        subject = f"Corrected: {subject}"
+        notes.append("This replaces the earlier message, corrected by hand.")
+    else:
+        notes.append(
+            "Tidied up by Claude, an AI, from what a computer wrote down, so names and "
+            "numbers may be wrong." if tidied else
+            "Written down automatically by a computer, so names and numbers may be wrong."
+        )
     notes.append(
         f"Heard from {clock(section.start)} to {clock(section.end)} in "
         f"{os.path.basename(job.output_path)}."

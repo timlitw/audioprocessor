@@ -40,9 +40,11 @@ well under $1 a year.</li>
 <li>Under <b>API keys</b>, create a key and paste it here. Keep it private.</li>
 <li>Click <b>Try it</b>.</li>
 </ol>
-Claude remembers nothing from week to week. When it gets something wrong, add a line to
-the notes, and it will read them every time. If Claude can't be reached, the computer's
-text is sent as it is. The key is kept by Windows, not in a file.
+Claude remembers nothing from week to week, but it reads your notes and your last few
+corrections every time. When it gets something wrong, select the row and click
+<b>Correct...</b>. <b>Instructions and corrections...</b> changes what Claude is told.
+If Claude can't be reached, the computer's text is sent as it is. The key is kept by
+Windows, not in a file.
 """
 
 _HELP = f"""

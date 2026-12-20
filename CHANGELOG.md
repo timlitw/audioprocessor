@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.13.0] - 2026-12-20
+
+### Added
+- **Correct Claude's version (Stream Recorder):** select a row and click **Correct...** to fix what Claude wrote. Claude is shown your last 5 corrections each time, as examples of how you want it written. **Save and send** also sends the fixed version to the same people, marked as a correction.
+- **Change Claude's instructions (Stream Recorder):** **Instructions and corrections...** in Message Settings shows exactly what Claude is told and lets you change it, with **Reset to default**. It also lists the saved corrections so a bad one can be deleted.
+
+### Fixed
+- The setup steps for Claude in Message Settings showed HTML tags instead of a list, and the end of the Claude and Telegram steps was cut off.
+
+---
+
 ## [0.12.0] - 2026-12-20
 
 ### Added

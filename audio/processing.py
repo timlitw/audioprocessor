@@ -82,3 +82,9 @@ def fade_out(data: np.ndarray, num_samples: int) -> np.ndarray:
     else:
         result[-num_samples:] *= fade
     return result
+
+
+def apply_gain(data: np.ndarray, db: float) -> np.ndarray:
+    """Scale audio by a dB amount, clipped to [-1, 1]."""
+    gain = 10.0 ** (db / 20.0)
+    return np.clip(data * gain, -1.0, 1.0)

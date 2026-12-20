@@ -32,12 +32,23 @@ class Job:
     threshold_db: float = -40.0
     retry_minutes: int = 30
     folder: str = ""
+    repeat_weekly: bool = False
+    listen_for: str = ""            # comma-separated; blank means don't transcribe
+    end_at: str = ""                # comma-separated; blank means only find the start
+    email_to: str = ""              # comma-separated; blank means don't email
+    telegram_to: list[str] = field(default_factory=list)    # chat ids
 
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     status: str = SCHEDULED
     note: str = ""
     output_path: str = ""
     audio_start: float | None = None
+    found: str = ""                 # what the word search turned up
+    first_match: float | None = None
+    recorded_at: str = ""           # when the last recording began, in `timezone`
+    message_due: bool = False       # the last recording still has to be sent
+    outbox: list[dict] = field(default_factory=list)    # messages not sent yet
+    sent: str = ""                  # when the last recording was sent
 
     # ----------------------------------------------------------------- times
 
@@ -70,6 +81,17 @@ class Job:
         if connect is None:
             return None
         return connect + timedelta(seconds=self.max_seconds)
+
+    def reschedule_weekly(self, now: datetime) -> None:
+        """Queue the next weekly occurrence after `now`.
+
+        Steps the church's wall-clock time, so a 10:45 service stays at 10:45
+        when daylight saving changes.
+        """
+        while (connect := self.connect_at()) is not None and connect <= now:
+            service = datetime.fromisoformat(self.service_time) + timedelta(days=7)
+            self.service_time = service.isoformat(timespec="minutes")
+        self.status = SCHEDULED
 
     # ---------------------------------------------------------------- naming
 

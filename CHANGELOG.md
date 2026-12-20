@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.12.0] - 2026-12-20
+
+### Added
+- **Weekly recordings (Stream Recorder):** "Repeat every week" moves a row to the next week after each run, including one that failed or was missed, and keeps the same local time across daylight saving changes.
+- **Listen for words (Stream Recorder):** set words or phrases per recording. When it stops, Transcription Studio transcribes it in the background and the row shows when they were said. The Transcript button opens the result at the first match.
+- **End at (Stream Recorder):** words or phrases that mark where that part is over. A song being given out ("let's open with 366") also ends it. The row shows start and end times, and the log shows the text in between.
+- **Send the text (Stream Recorder):** the part between "Listen for" and "End at" can be sent by email, Telegram, or both after each recording. If there's nothing to send, a short message says why. A message that fails shows the reason in its row, and **Send** tries again without repeating the ones that arrived. The email password and bot token are kept in the Windows credential store.
+- **Tidy up with Claude (Stream Recorder, optional):** with a Claude API key in Message Settings, Claude keeps just the announcements and leaves out the thinking out loud. The word-for-word text can still follow underneath. "Notes for Claude" are read every time, for things like words the computer gets wrong. If Claude can't be reached, the word-for-word text is sent with a line saying why.
+- **Setup instructions in Stream Recorder:** a Help window, and steps beside the settings they're about.
+- Option to open Stream Recorder at Windows sign-in, and a guard against running two copies at once.
+- Transcription Studio accepts a project file to open, and `--transcribe <audio>` to transcribe without a window.
+
+### Fixed
+- **A stream that goes dead no longer leaves Stream Recorder running.** The silence and maximum-length limits now use real time when no data is arriving; before, both stopped counting. Audio is also written to disk as it arrives.
+- Stream Recorder now blocks sleep while a recording is waiting, not only once one has started.
+- Background transcription uses English and skips silence. A stream that was muted at the start could be transcribed in the wrong language.
+- Editing a finished recording whose time is past no longer starts it recording again.
+
+---
+
+## [0.11.0] - 2026-09-20
+
+### Added
+- **Selection gain nudges (Audio Processor):** Effects menu, or Ctrl+Up / Ctrl+Down to move the selected region 1 dB louder or quieter, Ctrl+Shift+Up / Ctrl+Shift+Down for 0.5 dB steps. The selection stays selected between nudges so you can adjust, listen, and adjust again; the running total is shown in the selection readout and each nudge is a separate undo step.
+
+### Fixed
+- **The waveform no longer jumps back to a full-file view after every edit.** Cutting from the middle of a long recording now keeps your zoom level and scroll position intact, instead of zooming all the way out and making you find your place again. Applies to delete, keep, undo, redo, normalize, fades and noise reduction. After a cut the playhead now lands on the cut point, so you can play straight away to hear the splice.
+- Selections now survive effects that don't change the length (normalize, fades, noise reduction), so a second effect can be applied to the same region without reselecting it. Noise reduction in particular required a selection and then immediately discarded it.
+- **Undoing a fade no longer corrupts the audio.** In-place edits and deletions were stored identically in the undo history, so undoing a fade re-inserted the faded region instead of replacing it, making the file longer each time. Redo of an in-place effect also now re-applies it correctly.
+- Edits no longer freeze the interface while the waveform cache rebuilds. The rebuild is now cancellable and runs in the background, and the waveform keeps its existing detail instead of blanking out.
+
+---
+
 ## [0.10.0] - 2026-09-19
 
 ### Added

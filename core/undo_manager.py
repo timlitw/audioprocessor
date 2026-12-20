@@ -18,6 +18,9 @@ class UndoEntry:
     region_dtype: str = "float32"
     # For full ops: compressed full audio
     is_full: bool = False
+    # Delta ops only: True = region was modified in place (fade, gain),
+    # False = region was removed (delete/trim). Determines how undo restores it.
+    is_inplace: bool = False
     sample_rate: int = 44100
     # Disk spill path (for large entries)
     disk_path: str | None = None
@@ -85,7 +88,7 @@ class UndoManager:
         self._push(entry)
 
     def push_region(self, description: str, start: int, original_data: np.ndarray, sample_rate: int):
-        """Save a region before an in-place operation (fade, etc.)."""
+        """Save a region before an in-place operation (fade, gain, etc.)."""
         compressed = zlib.compress(original_data.tobytes(), level=1)
         entry = UndoEntry(
             description=description,
@@ -94,6 +97,7 @@ class UndoManager:
             region_shape=original_data.shape,
             region_dtype=str(original_data.dtype),
             is_full=False,
+            is_inplace=True,
             sample_rate=sample_rate,
         )
         self._push(entry)
@@ -110,8 +114,14 @@ class UndoManager:
         # Enforce memory budget
         self._enforce_memory_budget()
 
-    def undo(self, current_audio: np.ndarray) -> np.ndarray | None:
-        """Undo the last operation. Returns the restored audio array."""
+    def undo(self, current_audio: np.ndarray) -> tuple[np.ndarray, int | None, int] | None:
+        """Undo the last operation.
+
+        Returns (restored_audio, edit_pos, delta) where edit_pos is the sample
+        offset the change occurred at (None if unknown) and delta is the change
+        in total sample count. The caller uses these to keep the waveform view
+        anchored. Returns None if there is nothing to undo.
+        """
         if not self._undo_stack:
             return None
 
@@ -130,35 +140,59 @@ class UndoManager:
                 sample_rate=entry.sample_rate,
             )
             self._redo_stack.append(redo_entry)
-            return data.reshape(entry.region_shape)
-        else:
-            # Delta undo: this was a delete operation, re-insert the deleted data
-            restored_chunk = data.reshape(entry.region_shape)
-            pos = entry.region_start
+            restored = data.reshape(entry.region_shape)
+            return restored, None, len(restored) - len(current_audio)
 
-            # Save current state for redo (the data that's currently at this position)
-            # For a delete-undo (re-insert), the redo needs to know to delete again
-            redo_entry = UndoEntry(
+        restored_chunk = data.reshape(entry.region_shape)
+        pos = entry.region_start
+        chunk_len = len(restored_chunk)
+
+        if entry.is_inplace:
+            # In-place undo (fade, gain): overwrite the region with the
+            # original samples. Redo must remember the *current* (post-effect)
+            # samples so it can put them back.
+            redo_compressed = zlib.compress(
+                current_audio[pos:pos + chunk_len].tobytes(), level=1
+            )
+            self._redo_stack.append(UndoEntry(
                 description=entry.description,
                 region_start=pos,
-                region_data=entry.region_data,
-                region_shape=entry.region_shape,
+                region_data=redo_compressed,
+                region_shape=restored_chunk.shape,
                 region_dtype=entry.region_dtype,
                 is_full=False,
+                is_inplace=True,
                 sample_rate=entry.sample_rate,
-            )
-            self._redo_stack.append(redo_entry)
+            ))
 
-            # Re-insert the deleted data
-            result = np.concatenate([
-                current_audio[:pos],
-                restored_chunk,
-                current_audio[pos:]
-            ], axis=0)
-            return result
+            result = current_audio.copy()
+            result[pos:pos + chunk_len] = restored_chunk
+            return result, pos, 0
 
-    def redo(self, current_audio: np.ndarray) -> np.ndarray | None:
-        """Redo the last undone operation."""
+        # Delta undo: this was a delete operation, re-insert the deleted data
+        self._redo_stack.append(UndoEntry(
+            description=entry.description,
+            region_start=pos,
+            region_data=entry.region_data,
+            region_shape=entry.region_shape,
+            region_dtype=entry.region_dtype,
+            is_full=False,
+            is_inplace=False,
+            sample_rate=entry.sample_rate,
+        ))
+
+        result = np.concatenate([
+            current_audio[:pos],
+            restored_chunk,
+            current_audio[pos:]
+        ], axis=0)
+        return result, pos, chunk_len
+
+    def redo(self, current_audio: np.ndarray) -> tuple[np.ndarray, int | None, int] | None:
+        """Redo the last undone operation.
+
+        Returns (audio, edit_pos, delta) as described on undo().
+        """
         if not self._redo_stack:
             return None
 
@@ -177,31 +211,51 @@ class UndoManager:
                 sample_rate=entry.sample_rate,
             )
             self._undo_stack.append(undo_entry)
-            return data.reshape(entry.region_shape)
-        else:
-            # Delta redo: delete the region again
-            restored_chunk = data.reshape(entry.region_shape)
-            pos = entry.region_start
-            chunk_len = len(restored_chunk)
+            restored = data.reshape(entry.region_shape)
+            return restored, None, len(restored) - len(current_audio)
 
-            # Save for undo
-            undo_entry = UndoEntry(
+        restored_chunk = data.reshape(entry.region_shape)
+        pos = entry.region_start
+        chunk_len = len(restored_chunk)
+
+        if entry.is_inplace:
+            # Re-apply the effect: put the post-effect samples back, and store
+            # the pre-effect samples so undo works again.
+            undo_compressed = zlib.compress(
+                current_audio[pos:pos + chunk_len].tobytes(), level=1
+            )
+            self._undo_stack.append(UndoEntry(
                 description=entry.description,
                 region_start=pos,
-                region_data=entry.region_data,
-                region_shape=entry.region_shape,
+                region_data=undo_compressed,
+                region_shape=restored_chunk.shape,
                 region_dtype=entry.region_dtype,
                 is_full=False,
+                is_inplace=True,
                 sample_rate=entry.sample_rate,
-            )
-            self._undo_stack.append(undo_entry)
+            ))
 
-            # Delete the region
-            result = np.concatenate([
-                current_audio[:pos],
-                current_audio[pos + chunk_len:]
-            ], axis=0)
-            return result
+            result = current_audio.copy()
+            result[pos:pos + chunk_len] = restored_chunk
+            return result, pos, 0
+
+        # Delta redo: delete the region again
+        self._undo_stack.append(UndoEntry(
+            description=entry.description,
+            region_start=pos,
+            region_data=entry.region_data,
+            region_shape=entry.region_shape,
+            region_dtype=entry.region_dtype,
+            is_full=False,
+            is_inplace=False,
+            sample_rate=entry.sample_rate,
+        ))
+
+        result = np.concatenate([
+            current_audio[:pos],
+            current_audio[pos + chunk_len:]
+        ], axis=0)
+        return result, pos, -chunk_len
 
     def _decompress(self, entry: UndoEntry) -> np.ndarray:
         raw = zlib.decompress(entry.region_data)

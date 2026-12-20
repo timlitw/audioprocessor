@@ -47,6 +47,46 @@ class PeakData:
 
         return mins_out, maxs_out
 
+    def update_region(self, channel: np.ndarray, start: int, end: int) -> bool:
+        """Recompute only the pyramid blocks covering [start, end).
+
+        Used after an edit that changed samples without changing the length, so
+        the waveform updates immediately instead of waiting on a full rebuild.
+        Returns False if the pyramid isn't in the expected shape, in which case
+        the caller should fall back to a full rebuild.
+        """
+        if not self.levels:
+            return False
+
+        num_samples = len(channel)
+        start = max(0, min(start, num_samples))
+        end = max(start, min(end, num_samples))
+
+        for level_idx, block_size in enumerate(BLOCK_SIZES):
+            if level_idx >= len(self.levels):
+                break
+            mins, maxs = self.levels[level_idx]
+            expected = num_samples // block_size
+            if expected == 0 or len(mins) != expected:
+                # Degenerate level (file shorter than one block) or a pyramid
+                # built for a different length — not safe to patch.
+                return False
+
+            b0 = start // block_size
+            b1 = min(expected, end // block_size + 1)
+            if b1 <= b0:
+                continue
+
+            seg = channel[b0 * block_size:b1 * block_size]
+            n_blocks = len(seg) // block_size
+            if n_blocks == 0:
+                continue
+            blocks = seg[:n_blocks * block_size].reshape(n_blocks, block_size)
+            mins[b0:b0 + n_blocks] = blocks.min(axis=1)
+            maxs[b0:b0 + n_blocks] = blocks.max(axis=1)
+
+        return True
+
     def _resample_peaks(self, level_mins, level_maxs, block_size,
                         start_sample, end_sample, mins_out, maxs_out):
         num_pixels = len(mins_out)
@@ -76,6 +116,15 @@ class PeakCacheBuilder(QThread):
     def __init__(self, audio_data: np.ndarray, parent=None):
         super().__init__(parent)
         self.audio_data = audio_data
+        self._cancelled = False
+
+    def cancel(self):
+        """Ask the build to stop. run() checks this between levels.
+
+        quit() does nothing here because this thread overrides run() and never
+        enters an event loop, so this flag is the only way to stop it early.
+        """
+        self._cancelled = True
 
     def run(self):
         data = self.audio_data
@@ -87,6 +136,8 @@ class PeakCacheBuilder(QThread):
         done = 0
 
         for ch in range(channels):
+            if self._cancelled:
+                return
             peak_data = PeakData()
             if channels > 1:
                 channel = data[:, ch]
@@ -94,6 +145,8 @@ class PeakCacheBuilder(QThread):
                 channel = data.flatten()
 
             for level_idx, block_size in enumerate(BLOCK_SIZES):
+                if self._cancelled:
+                    return
                 num_blocks = num_samples // block_size
                 if num_blocks == 0:
                     peak_data.levels.append((np.array([channel.min()]), np.array([channel.max()])))
@@ -109,4 +162,6 @@ class PeakCacheBuilder(QThread):
 
             result.append(peak_data)
 
+        if self._cancelled:
+            return
         self.finished_building.emit(result)

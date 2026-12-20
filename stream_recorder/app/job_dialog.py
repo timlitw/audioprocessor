@@ -3,14 +3,17 @@
 import os
 from datetime import datetime, timedelta, timezone
 
-from PyQt6.QtCore import QDateTime
+from PyQt6.QtCore import QDateTime, Qt
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPushButton, QSpinBox, QVBoxLayout,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
+    QTabWidget, QVBoxLayout, QWidget,
 )
 
+from app.message_dialog import MessageDialog
 from core.job import Job
+from core.messages import addresses, load_settings, valid_address
 from core.probe import probe_stream
 
 # Ordered for a US church audience; the box is editable for anything else.
@@ -39,7 +42,8 @@ class JobDialog(QDialog):
     # --------------------------------------------------------------- layout
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout()
+        root = QVBoxLayout()        # the Recording tab
+        after = QVBoxLayout()       # the After Recording tab
 
         # --- stream -------------------------------------------------------
         stream_box = QGroupBox("Stream")
@@ -87,6 +91,10 @@ class JobDialog(QDialog):
         time_row.addWidget(self.start_edit, 2)
         time_row.addWidget(self.tz_combo, 2)
         sched_form.addRow("Service time:", time_row)
+
+        self.weekly_check = QCheckBox("Repeat every week")
+        self.weekly_check.toggled.connect(self._refresh_preview)
+        sched_form.addRow("", self.weekly_check)
 
         self.lead_spin = QSpinBox()
         self.lead_spin.setRange(0, 120)
@@ -159,6 +167,62 @@ class JobDialog(QDialog):
         stop_box.setLayout(stop_form)
         root.addWidget(stop_box)
 
+        # --- transcript ---------------------------------------------------
+        find_box = QGroupBox("Find what was said")
+        find_form = QFormLayout()
+        self.listen_edit = QLineEdit()
+        self.listen_edit.setPlaceholderText("e.g. announcement, potluck")
+        self.listen_edit.setToolTip(
+            "When the recording stops, transcribe it and report each time one of\n"
+            "these is said. Separate words or phrases with commas.\n"
+            "Leave blank to skip transcription."
+        )
+        find_form.addRow("Listen for:", self.listen_edit)
+
+        self.end_edit = QLineEdit()
+        self.end_edit.setPlaceholderText("e.g. liberty for opening")
+        self.end_edit.setToolTip(
+            "What is said when that part is over. The first one after the\n"
+            "listen-for word marks the end, and so does a song being given out,\n"
+            "such as \"let's open with 366\". Separate phrases with commas.\n"
+            "Leave blank to find only the start."
+        )
+        find_form.addRow("End at:", self.end_edit)
+        find_form.addRow("", _note(
+            "Listen for is the word that's always said at the beginning. Leave off the "
+            "\"s\": announcement also finds announcements, but not the other way around."
+            "\n\nEnd at is what's said when that part is over. Listen to two or three past "
+            "recordings for a phrase that's there every time. A song being given out "
+            "ends it too.\n\nSeparate several words or phrases with commas."
+        ))
+        find_box.setLayout(find_form)
+        after.addWidget(find_box)
+
+        # --- sending ------------------------------------------------------
+        send_box = QGroupBox("Send that part as text")
+        send_form = QFormLayout()
+        self.email_edit = QLineEdit()
+        self.email_edit.setPlaceholderText("you@example.com - blank for no email")
+        send_form.addRow("Email to:", self.email_edit)
+        self.telegram_list = QListWidget()
+        send_form.addRow("Telegram to:", self.telegram_list)
+        self.telegram_note = _note("")
+        send_form.addRow("", self.telegram_note)
+        settings_button = QPushButton("Message Settings...")
+        settings_button.clicked.connect(self._on_message_settings)
+        settings_row = QHBoxLayout()
+        settings_row.addWidget(settings_button)
+        settings_row.addStretch()
+        send_form.addRow("", settings_row)
+        send_form.addRow("", _note(
+            "Sent once, after each recording has been turned into text. Send only to "
+            "yourself for the first few weeks, until you trust it. If there's nothing to "
+            "send, a short message says why, and it goes to the same people."
+        ))
+        send_box.setLayout(send_form)
+        after.addWidget(send_box)
+        after.addStretch()
+
         # --- output -------------------------------------------------------
         out_box = QGroupBox("Save to")
         out_row = QHBoxLayout()
@@ -170,14 +234,22 @@ class JobDialog(QDialog):
         out_box.setLayout(out_row)
         root.addWidget(out_box)
 
+        self.tabs = QTabWidget()
+        for layout, name in ((root, "Recording"), (after, "After Recording")):
+            page = QWidget()
+            page.setLayout(layout)
+            self.tabs.addTab(page, name)
+        outer = QVBoxLayout()
+        outer.addWidget(self.tabs)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
+        outer.addWidget(buttons)
 
-        self.setLayout(root)
+        self.setLayout(outer)
 
     # ------------------------------------------------------------- transfer
 
@@ -185,6 +257,11 @@ class JobDialog(QDialog):
         self.url_edit.setText(job.url)
         self.church_edit.setText(job.church)
         self.tz_combo.setCurrentText(job.timezone)
+        self.weekly_check.setChecked(job.repeat_weekly)
+        self.listen_edit.setText(job.listen_for)
+        self.end_edit.setText(job.end_at)
+        self.email_edit.setText(job.email_to)
+        self._show_telegram(job.telegram_to)
         self.lead_spin.setValue(job.lead_minutes)
         self.retry_spin.setValue(job.retry_minutes)
         self.hours_spin.setValue(job.max_seconds // 3600)
@@ -207,6 +284,11 @@ class JobDialog(QDialog):
         job.url = self.url_edit.text().strip()
         job.church = self.church_edit.text().strip()
         job.timezone = self.tz_combo.currentText().strip()
+        job.repeat_weekly = self.weekly_check.isChecked()
+        job.listen_for = self.listen_edit.text().strip()
+        job.end_at = self.end_edit.text().strip()
+        job.email_to = self.email_edit.text().strip()
+        job.telegram_to = self._telegram_to()
         job.lead_minutes = self.lead_spin.value()
         job.retry_minutes = self.retry_spin.value()
         job.max_seconds = self.hours_spin.value() * 3600 + self.minutes_spin.value() * 60
@@ -220,7 +302,36 @@ class JobDialog(QDialog):
         )
         return job
 
+    def _show_telegram(self, chosen: list[str]) -> None:
+        names = load_settings().chats
+        self.telegram_list.clear()
+        for chat_id in [*names, *(c for c in chosen if c not in names)]:
+            item = QListWidgetItem(names.get(chat_id, f"{chat_id} (no longer listed)"))
+            item.setData(Qt.ItemDataRole.UserRole, chat_id)
+            item.setCheckState(
+                Qt.CheckState.Checked if chat_id in chosen else Qt.CheckState.Unchecked
+            )
+            self.telegram_list.addItem(item)
+        self.telegram_list.setFixedHeight(90)
+        empty = self.telegram_list.count() == 0
+        self.telegram_list.setVisible(not empty)
+        self.telegram_note.setText(
+            "Nobody yet. Set up a bot in Message Settings first." if empty
+            else "Tick who gets it."
+        )
+
+    def _telegram_to(self) -> list[str]:
+        items = (self.telegram_list.item(i) for i in range(self.telegram_list.count()))
+        return [
+            item.data(Qt.ItemDataRole.UserRole) for item in items
+            if item.checkState() == Qt.CheckState.Checked
+        ]
+
     # --------------------------------------------------------------- events
+
+    def _on_message_settings(self) -> None:
+        if MessageDialog(self).exec():
+            self._show_telegram(self._telegram_to())
 
     def _on_browse(self) -> None:
         folder = QFileDialog.getExistingDirectory(
@@ -272,6 +383,12 @@ class JobDialog(QDialog):
             )
             return
 
+        problem = self._sending_problem()
+        if problem:
+            self.tabs.setCurrentIndex(1)
+            QMessageBox.warning(self, "Stream Recorder", problem)
+            return
+
         folder = self.folder_edit.text().strip()
         try:
             os.makedirs(folder, exist_ok=True)
@@ -282,6 +399,19 @@ class JobDialog(QDialog):
             return
 
         self.accept()
+
+    def _sending_problem(self) -> str:
+        emails = addresses(self.email_edit.text())
+        if not emails and not self._telegram_to():
+            return ""
+        if not self.listen_edit.text().strip(" ,"):
+            return "Fill in Listen for, so there is something to send."
+        for address in emails:
+            if not valid_address(address):
+                return f"This isn't an email address: {address}"
+        if emails and not load_settings().smtp_server:
+            return "Set up email in Message Settings before sending to an address."
+        return ""
 
     # -------------------------------------------------------------- preview
 
@@ -309,7 +439,10 @@ class JobDialog(QDialog):
                 f"({format_duration(job.max_seconds)} max)"
             )
             if connect_at < datetime.now(timezone.utc):
-                text += "\nThat time has already passed."
+                if self.weekly_check.isChecked():
+                    text += "\nThat time has passed, so it starts with the next week."
+                else:
+                    text += "\nThat time has already passed."
             self.preview_label.setText(text)
 
         # A long meeting has breaks longer than the usual silence setting.
@@ -330,6 +463,13 @@ class JobDialog(QDialog):
 
 
 # ---------------------------------------------------------------- formatting
+
+
+def _note(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setStyleSheet("color: #888;")
+    return label
 
 
 def pretty(moment: datetime) -> str:

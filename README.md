@@ -419,6 +419,78 @@ if a quiet hall stops one too early.
 Audio has to hold for 20 seconds before it counts as the start, so a door closing
 or someone testing a microphone during the dead air won't trigger it.
 
+### Repeating every week
+
+Tick **Repeat every week** and the row moves itself to the next week after each
+recording, even if one fails or is missed. The app has to be open, so also tick
+**Open Stream Recorder when I sign in to Windows** in the main window.
+
+### Listening for a word
+
+Type a word or phrase in **Listen for**, such as `announcement`, or several
+separated by commas. When the recording stops, Transcription Studio transcribes
+it in the background, and the row shows when the word was said:
+
+```
+Waiting - starts in 6d 23h  |  Last time: "announcement" at 00:14:21 (+2 more)
+```
+
+The log shows the words around each match.
+
+**End at** is what gets said when that part is over, such as `liberty for
+opening`. The first one after the listen-for word marks the end. A song being
+given out ("let's open with 366") also ends it. The row then shows both times,
+and the log shows everything said in between. If no ending is heard, it takes
+five minutes and says so.
+
+**Transcript** opens the recording in
+Transcription Studio at the first match. Changing the word later searches the
+same transcript again. Transcription Studio must be installed too, and a
+recording with no audio is not transcribed. The first transcription downloads
+the speech model (about 1.5 GB). Only English is supported.
+
+### Sending it by email or Telegram
+
+The part between **Listen for** and **End at** can be sent as text after every
+recording. The app has the full steps under **Help**; in short:
+
+1. Click **Message Settings** and fill in email, Telegram, or both. Email needs an
+   SMTP server, address and password (Gmail and Yahoo need an app password;
+   Outlook.com and Hotmail can't be used to send). Telegram needs a bot token from
+   [BotFather](https://t.me/BotFather), and each person has to press Start on your
+   bot before it can message them.
+2. Use the test buttons.
+3. In **Edit**, on the **After Recording** tab, choose who gets it. Send only to
+   yourself for the first few weeks.
+
+If the stream was down, there was no sound, or the word wasn't heard, a short
+message says so instead. If a message can't be sent, the row says why; fix it and
+click **Send**. The password and token are kept in the Windows credential store,
+not in a file.
+
+Announcements can include names, illnesses and addresses, and neither email nor
+Telegram bot messages are fully private. Be careful who you add.
+
+### Tidying it up with Claude (optional)
+
+What the computer writes down includes the thinking out loud ("What Sunday is
+it? Oh, it's potluck today"). With a Claude API key in **Message Settings**,
+Claude keeps just the announcements:
+
+```
+Today is potluck. Everyone is welcome.
+There will be no church this evening.
+```
+
+The word-for-word text follows underneath, unless you untick that. Get a key at
+[console.anthropic.com](https://console.anthropic.com) (a separate account from
+the Claude chat app; one announcement a week costs well under $1 a year) and
+click **Try it**. Claude doesn't remember anything from week to week, so put
+anything it should know in **Notes for Claude**, such as a word the computer
+always gets wrong. If Claude can't be reached, the word-for-word text is sent
+with a line saying why. With this on, the text also goes to Anthropic, the company
+that makes Claude.
+
 ### Long meetings
 
 For a 4-8 hour meeting, **raise the silence setting above the longest break you

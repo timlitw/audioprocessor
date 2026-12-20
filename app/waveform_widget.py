@@ -21,6 +21,25 @@ COLOR_RULER_TICK = QColor(100, 100, 100)
 
 RULER_HEIGHT = 24
 
+# Smallest window the view is allowed to shrink to, in samples.
+MIN_VISIBLE_SAMPLES = 100
+
+
+def remap_sample(sample: int, edit_pos: int | None, delta: int) -> int:
+    """Map a sample position from before an edit to its position after.
+
+    edit_pos is where the edit happened (None = position unknown, so nothing
+    shifts); delta is the change in total sample count, negative when samples
+    were removed. Positions before the edit are untouched; positions after it
+    slide by delta, and anything that fell inside a removed region collapses
+    onto the edit point.
+    """
+    if sample < 0 or edit_pos is None or delta == 0:
+        return sample
+    if sample <= edit_pos:
+        return sample
+    return max(edit_pos, sample + delta)
+
 
 class WaveformDisplay(QWidget):
     """The actual waveform painting surface."""
@@ -42,6 +61,9 @@ class WaveformDisplay(QWidget):
         # Peak caches (one per channel)
         self._peak_data: list[PeakData] = []
         self._cache_builder: PeakCacheBuilder | None = None
+        # Cancelled builds still running; held so Python doesn't collect a
+        # live QThread out from under Qt.
+        self._retired_builders: list[PeakCacheBuilder] = []
 
         # View state
         self._view_start: int = 0  # first visible sample
@@ -72,18 +94,75 @@ class WaveformDisplay(QWidget):
         self._sel_start = -1
         self._sel_end = -1
         self._playhead = -1
-        self._peak_data = []
 
-        # Build peak cache in background
-        if self._cache_builder is not None:
-            self._cache_builder.quit()
-            self._cache_builder.wait()
+        self._start_peak_build(data)
+        self._mark_dirty()
+
+    def replace_audio(self, data: np.ndarray, sample_rate: int,
+                      edit_pos: int | None = None, delta: int = 0,
+                      keep_selection: bool = False):
+        """Swap in edited audio while keeping the view where the user left it.
+
+        Unlike set_audio (which is for loading a new file) this preserves zoom
+        level and scroll position, shifting them to follow the edit. Width is
+        held constant rather than mapping both edges, so a cut inside the
+        visible window doesn't silently change the zoom level.
+        """
+        old_start = self._view_start
+        old_width = self._view_end - self._view_start
+
+        self._audio_data = data
+        self._sample_rate = sample_rate
+        self._channels = data.shape[1] if data.ndim > 1 else 1
+        self._num_samples = len(data)
+        self._playhead = -1
+
+        if keep_selection and self._sel_start >= 0:
+            sel_start = min(max(0, remap_sample(self._sel_start, edit_pos, delta)),
+                            self._num_samples)
+            sel_end = min(max(0, remap_sample(self._sel_end, edit_pos, delta)),
+                          self._num_samples)
+            if sel_end - sel_start < 1:
+                self._sel_start = self._sel_end = -1
+            else:
+                self._sel_start, self._sel_end = sel_start, sel_end
+        else:
+            self._sel_start = -1
+            self._sel_end = -1
+
+        if old_width <= 0:
+            self._apply_view(0, self._num_samples)
+        else:
+            self._apply_view(remap_sample(old_start, edit_pos, delta), old_width)
+
+        # For in-place edits the existing pyramid is still the right length, so
+        # keep drawing it until the rebuild lands instead of flashing empty.
+        self._start_peak_build(data, keep_existing=(delta == 0))
+        self._mark_dirty()
+
+    def _start_peak_build(self, data: np.ndarray, keep_existing: bool = False):
+        """Kick off a background peak build, cancelling any in-flight one."""
+        if not keep_existing:
+            self._peak_data = []
+
+        old = self._cache_builder
+        if old is not None:
+            try:
+                old.finished_building.disconnect(self._on_peaks_built)
+            except TypeError:
+                pass
+            old.cancel()
+            if old.isRunning():
+                self._retired_builders.append(old)
+                old.finished.connect(lambda b=old: self._retire_builder(b))
 
         self._cache_builder = PeakCacheBuilder(data)
         self._cache_builder.finished_building.connect(self._on_peaks_built)
         self._cache_builder.start()
 
-        self._mark_dirty()
+    def _retire_builder(self, builder: PeakCacheBuilder):
+        if builder in self._retired_builders:
+            self._retired_builders.remove(builder)
 
     def _on_peaks_built(self, peak_data: list[PeakData]):
         self._peak_data = peak_data
@@ -113,6 +192,26 @@ class WaveformDisplay(QWidget):
     @property
     def visible_samples(self) -> int:
         return self._view_end - self._view_start
+
+    def _apply_view(self, start: int, width: int):
+        """Set the view from a start and a width, clamping both into range.
+
+        Unlike set_view this never silently does nothing: the width is squeezed
+        to fit rather than rejected, which matters when restoring a view after
+        an edit shortened the audio.
+        """
+        if self._num_samples <= 0:
+            self._view_start = 0
+            self._view_end = 0
+            self._mark_dirty()
+            return
+
+        width = min(max(width, MIN_VISIBLE_SAMPLES), self._num_samples)
+        start = max(0, min(start, self._num_samples - width))
+        self._view_start = start
+        self._view_end = start + width
+        self._mark_dirty()
+        self.zoom_changed.emit()
 
     def set_view(self, start: int, end: int):
         start = max(0, start)
@@ -481,6 +580,12 @@ class WaveformWidget(QWidget):
 
     def set_audio(self, data: np.ndarray, sample_rate: int):
         self.display.set_audio(data, sample_rate)
+        self._update_scrollbar()
+
+    def replace_audio(self, data: np.ndarray, sample_rate: int,
+                      edit_pos: int | None = None, delta: int = 0,
+                      keep_selection: bool = False):
+        self.display.replace_audio(data, sample_rate, edit_pos, delta, keep_selection)
         self._update_scrollbar()
 
     def clear_audio(self):

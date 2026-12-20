@@ -32,6 +32,9 @@ _MIN_SILENCE_SECONDS = 2.0
 _RETRY_INTERVAL = 20.0
 _RETRY_PROBE_TIMEOUT = 15
 
+# ffmpeg can't act on "q" while it waits on a dead connection.
+_STOP_GRACE_SECONDS = 10.0
+
 
 @dataclass
 class RecordingJob:
@@ -67,6 +70,12 @@ class Recorder(QThread):
         self._seen_any_silence = False
         self._pending_start: float | None = None
         self._silence_began: float | None = None
+
+        # Wall clock. Stream time freezes when the stream goes dead without
+        # closing, so the limits can't rely on it alone.
+        self._launched_at = 0.0
+        self._last_data_at = 0.0
+        self._stop_sent_at: float | None = None
 
     # ------------------------------------------------------------------ run
 
@@ -105,7 +114,7 @@ class Recorder(QThread):
             "-reconnect_delay_max", "30",
             "-t", str(self.job.max_seconds),
             "-i", self.job.url,
-            "-map", "0:a:0", *codec_args, "-y", self.job.output_path,
+            "-map", "0:a:0", *codec_args, "-flush_packets", "1", "-y", self.job.output_path,
             "-map", "0:a:0", "-af", silence_filter, "-f", "null", "-",
         ]
 
@@ -121,6 +130,7 @@ class Recorder(QThread):
             self.done.emit(f"error: could not start ffmpeg ({exc})", "")
             return
 
+        self._launched_at = self._last_data_at = time.monotonic()
         self.status.emit("Recording - waiting for audio to start")
 
         lines: queue.Queue = queue.Queue()
@@ -212,7 +222,10 @@ class Recorder(QThread):
         progress = _PROGRESS.search(line)
         if progress:
             hours, minutes, seconds = progress.groups()
-            self._stream_time = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+            stream_time = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+            if stream_time > self._stream_time:
+                self._last_data_at = time.monotonic()
+            self._stream_time = stream_time
             self.progress.emit(self._stream_time)
 
         start = _SILENCE_START.search(line)
@@ -240,6 +253,19 @@ class Recorder(QThread):
             self._pending_start = timestamp
 
     def _check_limits(self) -> None:
+        now = time.monotonic()
+        if self._stop_requested:
+            if self._stop_sent_at is None:
+                self._stop_sent_at = now
+            elif now - self._stop_sent_at >= _STOP_GRACE_SECONDS:
+                self._proc.terminate()      # an MP3 cut off here still plays
+            return
+
+        # ffmpeg's own -t normally gets there first; this is for a dead stream.
+        if now - self._launched_at >= self.job.max_seconds + _STOP_GRACE_SECONDS:
+            self.request_stop("max duration reached")
+            return
+
         if not self._audio_started:
             # Stream was already carrying audio when we connected.
             if not self._seen_any_silence and self._stream_time > 5.0:
@@ -251,10 +277,12 @@ class Recorder(QThread):
                 self._confirm_audio_start(self._pending_start)
             return
 
-        if self.job.silence_limit_seconds <= 0 or self._silence_began is None:
+        if self.job.silence_limit_seconds <= 0:
             return
 
-        silent_for = self._stream_time - self._silence_began
+        silent_for = now - self._last_data_at       # nothing arriving at all
+        if self._silence_began is not None:
+            silent_for += self._stream_time - self._silence_began
         if silent_for >= self.job.silence_limit_seconds:
             span = format_span(self.job.silence_limit_seconds)
             self.log.emit(f"Silent for {span} - stopping.")

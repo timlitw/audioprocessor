@@ -276,6 +276,19 @@ class MainWindow(QMainWindow):
 
         effects_menu.addSeparator()
 
+        for label, shortcut, db in (
+            ("Selection &Louder", "Ctrl+Up", 1.0),
+            ("Selection &Quieter", "Ctrl+Down", -1.0),
+            ("Selection Louder (&Fine)", "Ctrl+Shift+Up", 0.5),
+            ("Selection Quieter (Fi&ne)", "Ctrl+Shift+Down", -0.5),
+        ):
+            act = QAction(f"{label}	{db:+.1f} dB", self)
+            act.setShortcut(QKeySequence(shortcut))
+            act.triggered.connect(lambda _checked=False, d=db: self._adjust_gain(d))
+            effects_menu.addAction(act)
+
+        effects_menu.addSeparator()
+
         noise_action = QAction("Noise &Reduction...", self)
         noise_action.triggered.connect(self._noise_reduction)
         effects_menu.addAction(noise_action)
@@ -381,7 +394,9 @@ class MainWindow(QMainWindow):
         self.engine.is_modified = True
 
         self.waveform.display.clear_selection()
-        self._refresh_after_edit()
+        self._refresh_after_edit(
+            edit_pos=sel_start, delta=-(sel_end - sel_start), playhead=sel_start
+        )
 
     def _keep_selection(self):
         if not self.engine.is_loaded or not self.waveform.display.has_selection:
@@ -398,7 +413,7 @@ class MainWindow(QMainWindow):
         self.engine.is_modified = True
 
         self.waveform.display.clear_selection()
-        self._refresh_after_edit()
+        self._refresh_after_edit(edit_pos=0, delta=-sel_start, playhead=0)
 
     def _undo(self):
         if not self.undo_mgr.can_undo or self.engine.data is None:
@@ -407,10 +422,10 @@ class MainWindow(QMainWindow):
 
         result = self.undo_mgr.undo(self.engine.data)
         if result is not None:
-            self.engine.data = result
+            self.engine.data, edit_pos, delta = result
             self.engine.is_modified = True
             self.waveform.display.clear_selection()
-            self._refresh_after_edit()
+            self._refresh_after_edit(edit_pos=edit_pos, delta=delta)
 
     def _redo(self):
         if not self.undo_mgr.can_redo or self.engine.data is None:
@@ -419,14 +434,24 @@ class MainWindow(QMainWindow):
 
         result = self.undo_mgr.redo(self.engine.data)
         if result is not None:
-            self.engine.data = result
+            self.engine.data, edit_pos, delta = result
             self.engine.is_modified = True
             self.waveform.display.clear_selection()
-            self._refresh_after_edit()
+            self._refresh_after_edit(edit_pos=edit_pos, delta=delta)
 
-    def _refresh_after_edit(self):
-        """Refresh the waveform and status after an edit operation."""
-        self.waveform.set_audio(self.engine.data, self.engine.sample_rate)
+    def _refresh_after_edit(self, edit_pos: int | None = None, delta: int = 0,
+                            playhead: int | None = None,
+                            keep_selection: bool = False):
+        """Refresh the waveform and status after an edit operation.
+
+        edit_pos/delta describe where the edit happened and how the sample
+        count changed, so the waveform can keep the user's zoom and scroll
+        position instead of resetting to a full-file view.
+        """
+        self.waveform.replace_audio(
+            self.engine.data, self.engine.sample_rate,
+            edit_pos=edit_pos, delta=delta, keep_selection=keep_selection,
+        )
         self.playback.set_audio(self.engine.data, self.engine.sample_rate)
         self.audio_status.set_format_info(
             self.engine.sample_rate,
@@ -434,13 +459,20 @@ class MainWindow(QMainWindow):
             self.engine.format_duration(),
             self.engine.file_name,
         )
-        self._update_time_display(0)
+        # Must run after the caller's _stop(), which parks the playhead at -1.
+        if playhead is not None:
+            playhead = max(0, min(playhead, self.engine.num_samples))
+            self.waveform.display.set_playhead(playhead)
+            self._update_time_display(playhead)
+        else:
+            self._update_time_display(0)
         modified = " *" if self.engine.is_modified else ""
         self.setWindowTitle(f"Audio Processor \u2014 {self.engine.file_name}{modified}")
 
     # --- Audio Effects ---
 
     _noise_profile = None  # stored noise profile for spectral subtraction
+    _gain_total = 0.0  # running dB applied to the current selection
 
     def _normalize(self):
         if not self.engine.is_loaded:
@@ -462,7 +494,7 @@ class MainWindow(QMainWindow):
             self.engine.data = normalize_rms(self.engine.data, dlg.target_db)
 
         self.engine.is_modified = True
-        self._refresh_after_edit()
+        self._refresh_after_edit(keep_selection=True)
 
     def _fade_in(self):
         if not self.engine.is_loaded:
@@ -484,7 +516,7 @@ class MainWindow(QMainWindow):
 
         self.engine.data = fade_in(self.engine.data, num_samples)
         self.engine.is_modified = True
-        self._refresh_after_edit()
+        self._refresh_after_edit(keep_selection=True)
 
     def _fade_out(self):
         if not self.engine.is_loaded:
@@ -507,7 +539,7 @@ class MainWindow(QMainWindow):
 
         self.engine.data = fade_out(self.engine.data, num_samples)
         self.engine.is_modified = True
-        self._refresh_after_edit()
+        self._refresh_after_edit(keep_selection=True)
 
     def _noise_reduction(self):
         if not self.engine.is_loaded:
@@ -557,7 +589,7 @@ class MainWindow(QMainWindow):
                     )
 
                 self.engine.is_modified = True
-                self._refresh_after_edit()
+                self._refresh_after_edit(keep_selection=True)
             except Exception as e:
                 QMessageBox.critical(self, "Error", f"Noise reduction failed:\n{e}")
             finally:
@@ -784,17 +816,52 @@ class MainWindow(QMainWindow):
             return self._save_mp3()
         return self._save_wav()
 
+    def _adjust_gain(self, db: float):
+        """Nudge the selected region louder or quieter by a dB amount."""
+        if not self.engine.is_loaded or not self.waveform.display.has_selection:
+            return
+        self._stop()
+
+        from audio.processing import apply_gain
+
+        sel_start, sel_end = self.waveform.display.selection
+
+        self.undo_mgr.push_region(
+            f"Gain {db:+.1f} dB", sel_start,
+            self.engine.data[sel_start:sel_end].copy(), self.engine.sample_rate,
+        )
+
+        new_data = self.engine.data.copy()
+        new_data[sel_start:sel_end] = apply_gain(
+            self.engine.data[sel_start:sel_end], db
+        )
+        self.engine.data = new_data
+        self.engine.is_modified = True
+
+        self._gain_total += db
+        self._refresh_after_edit(keep_selection=True)
+        self._update_selection_text()
+
     # --- Selection callbacks ---
 
     def _on_selection_changed(self, start: int, end: int):
-        if start < 0:
+        # A new selection starts a fresh gain tally.
+        self._gain_total = 0.0
+        self._update_selection_text()
+
+    def _update_selection_text(self):
+        """Render the selection readout, including any running gain total."""
+        if not self.waveform.display.has_selection:
             self.transport.set_selection_text("")
             self.audio_status.set_selection_info("")
             return
+        start, end = self.waveform.display.selection
         t_start = self.engine.format_time(start)
         t_end = self.engine.format_time(end)
         duration = (end - start) / self.engine.sample_rate
-        text = f"Sel: {t_start} \u2014 {t_end} ({duration:.1f}s)"
+        text = f"Sel: {t_start} — {t_end} ({duration:.1f}s)"
+        if self._gain_total:
+            text += f"  |  Gain {self._gain_total:+.1f} dB"
         self.transport.set_selection_text(text)
         self.audio_status.set_selection_info(text)
 

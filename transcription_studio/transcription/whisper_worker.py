@@ -11,10 +11,13 @@ class WhisperWorker(QThread):
     finished_transcription = pyqtSignal()
     error = pyqtSignal(str)
 
-    def __init__(self, audio_path: str, model_size: str = "medium", parent=None):
+    def __init__(self, audio_path: str, model_size: str = "medium", parent=None,
+                 language: str | None = None, skip_silence: bool = False):
         super().__init__(parent)
         self.audio_path = audio_path
         self.model_size = model_size
+        self.language = language          # None = auto-detect
+        self.skip_silence = skip_silence
 
     def run(self):
         try:
@@ -33,7 +36,8 @@ class WhisperWorker(QThread):
             segments_iter, info = model.transcribe(
                 self.audio_path,
                 word_timestamps=True,
-                language=None,  # auto-detect
+                language=self.language,
+                vad_filter=self.skip_silence,
                 condition_on_previous_text=False,  # prevents looping on music/singing
                 no_speech_threshold=0.6,  # skip instrumental sections faster
             )

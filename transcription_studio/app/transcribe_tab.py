@@ -1326,6 +1326,10 @@ class TranscribeTab(QWidget):
         )
         if not path:
             return
+        self.load_project(path)
+
+    def load_project(self, path: str, at_seconds: float = 0.0):
+        """Open a project file, with the segment at `at_seconds` selected."""
         try:
             self.project.load(path)
             audio_path = self.project.get_audio_path()
@@ -1344,10 +1348,20 @@ class TranscribeTab(QWidget):
             self.btn_save.setEnabled(True)
             self._refresh_table()
             self._update_time(0.0)
+            if at_seconds > 0:
+                self._select_segment_at(at_seconds)
             set_last_directory(str(Path(path).parent))
             self.project_changed.emit()
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to load project:\n{e}")
+
+    def _select_segment_at(self, seconds: float):
+        for row in range(self.table.rowCount()):
+            seg = self._get_segment_for_row(row)
+            if seg and seg.end > seconds:
+                self.table.selectRow(row)
+                self._on_cell_clicked(row, 0)
+                return
 
     def _save_project(self):
         try:
